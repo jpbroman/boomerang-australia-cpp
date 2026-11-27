@@ -1,0 +1,6 @@
+/out/
+/build/
+/buildcov/
+/coverage/
+/coverage.info
+/.vscode/
