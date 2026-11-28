@@ -1,16 +1,21 @@
+#include "client_session.hpp"
+#include "client_ui.hpp"
 #include "game.hpp"
+#include "socket.hpp"
+#include "terminal_ui.hpp"
 
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include <array>
 #include <cerrno>
 #include <csignal>
+#include <cstdlib>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <system_error>
 #include <utility>
 
@@ -18,94 +23,6 @@ namespace {
 
 using boomerang::number;
 using boomerang::trim;
-constexpr int port = 2048;
-constexpr int maxFrame = 65536;
-
-class Socket {
-public:
-    explicit Socket(int fd) : fd_(fd) {}
-    Socket(Socket&& other) noexcept : fd_(std::exchange(other.fd_, -1)) {}
-    Socket(const Socket&) = delete;
-    Socket& operator=(const Socket&) = delete;
-
-    ~Socket() {
-        if (fd_ >= 0) {
-            close(fd_);
-        }
-    }
-
-    int fd() const { return fd_; }
-
-    bool sendFrame(char type, std::string_view payload) const {
-        if (payload.size() > maxFrame) {
-            return false;
-        }
-        const std::string header = type + std::to_string(payload.size()) + '\n';
-        return sendAll(header) && sendAll(payload);
-    }
-
-    bool receiveFrame(char& type, std::string& payload) {
-        std::string header;
-        char byte = 0;
-        while (readByte(byte) && byte != '\n') {
-            if (header.size() == 7) {
-                return false;
-            }
-            header += byte;
-        }
-        if (byte != '\n' || header.size() < 2) {
-            return false;
-        }
-        type = header.front();
-        const int size = number(std::string_view(header).substr(1));
-        if (size < 0 || size > maxFrame) {
-            return false;
-        }
-        payload.resize(size);
-        for (char& ch : payload) {
-            if (!readByte(ch)) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-private:
-    bool readByte(char& byte) {
-        if (next_ == end_) {
-            ssize_t size;
-            do {
-                size = recv(fd_, buffer_.data(), buffer_.size(), 0);
-            } while (size < 0 && errno == EINTR);
-            if (size <= 0) {
-                return false;
-            }
-            next_ = 0;
-            end_ = static_cast<std::size_t>(size);
-        }
-        byte = buffer_[next_++];
-        return true;
-    }
-
-    bool sendAll(std::string_view bytes) const {
-        while (!bytes.empty()) {
-            const auto sent = send(fd_, bytes.data(), bytes.size(), 0);
-            if (sent < 0 && errno == EINTR) {
-                continue;
-            }
-            if (sent <= 0) {
-                return false;
-            }
-            bytes.remove_prefix(static_cast<std::size_t>(sent));
-        }
-        return true;
-    }
-
-    int fd_;
-    std::array<char, 4096> buffer_{};
-    std::size_t next_{};
-    std::size_t end_{};
-};
 
 [[noreturn]] void socketError(const char* operation) {
     throw std::system_error(errno, std::generic_category(), operation);
@@ -153,29 +70,14 @@ Socket connectTo(const std::string& host) {
     throw std::runtime_error("Could not connect to " + host + " on port " + service + ".");
 }
 
-int runClient(const std::string& host) {
-    auto server = connectTo(host);
-    char type;
-    std::string message;
-    while (server.receiveFrame(type, message)) {
-        if (type == 'F' && message.empty()) {
-            return 0;
-        }
-        if (type != 'Q' && type != 'M') {
-            throw std::runtime_error("Unexpected server message.");
-        }
-        std::cout << message << std::flush;
-        if (type == 'Q') {
-            std::string answer;
-            if (!std::getline(std::cin, answer)) {
-                throw std::runtime_error("Console input closed.");
-            }
-            if (!server.sendFrame('A', answer)) {
-                break;
-            }
-        }
+std::unique_ptr<ClientUi> makeClientUi() {
+    const char* setting = std::getenv("BOOMERANG_UI");
+    const std::string choice = setting ? setting : "terminal";
+    if (choice.empty() || choice == "terminal") {
+        return std::make_unique<TerminalUi>();
     }
-    throw std::runtime_error("Connection closed before the game ended.");
+    throw std::runtime_error(
+        "Unknown UI '" + choice + "'. Only 'terminal' is available.");
 }
 
 void runServer(int humans, int bots) {
@@ -221,7 +123,9 @@ int main(int argc, char* argv[]) {
     std::signal(SIGPIPE, SIG_IGN);
     try {
         if (argc == 2 && !trim(argv[1]).empty()) {
-            return runClient(trim(argv[1]));
+            auto ui = makeClientUi();
+            auto server = connectTo(trim(argv[1]));
+            return runClientSession(server, *ui);
         }
         if (argc == 3) {
             const int humans = number(argv[1]);

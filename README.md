@@ -28,7 +28,23 @@ disconnected players with bots. To run a complete game without networking:
 ```
 
 `deck.hpp` defines the 28 Australia cards. `game.cpp` runs drafting, scoring,
-and ranking. `main.cpp` handles the command line, sockets, and terminal client.
+and ranking. `main.cpp` handles the command line and server setup.
+
+## Client UI architecture
+
+The client is split so the UI can be replaced without touching the protocol or
+the game engine:
+
+- `socket.hpp` — length-prefixed frame transport.
+- `client_session.cpp` — translates `M` / `Q` / `A` / `F` frames into UI calls.
+- `client_ui.hpp` — the `ClientUi` interface (`show`, `ask`, `finished`).
+- `terminal_ui.cpp` — the current console implementation.
+
+`main.cpp` selects the implementation through `makeClientUi()`. The default is
+`BOOMERANG_UI=terminal`. A graphical client can implement `ClientUi` and add one
+branch to that factory; `game.cpp` and `socket.hpp` stay unchanged. For a GUI
+event loop, run `runClientSession()` on a worker thread and marshal UI calls to
+the GUI thread.
 
 
 ## Building and testing (CMake)

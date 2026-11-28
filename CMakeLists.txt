@@ -13,7 +13,11 @@ endif()
 add_library(boomerang_game game.cpp)
 target_include_directories(boomerang_game PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
-add_executable(BoomerangAustralia main.cpp)
+add_executable(BoomerangAustralia
+    main.cpp
+    client_session.cpp
+    terminal_ui.cpp
+)
 target_link_libraries(BoomerangAustralia PRIVATE boomerang_game)
 
 include(FetchContent)

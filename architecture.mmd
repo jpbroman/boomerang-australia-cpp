@@ -1,13 +1,15 @@
 ```mermaid
 flowchart LR
     subgraph Entry["Application entry"]
-        CLI["main.cpp\nArgument parsing\nServer or client selection"]
+        CLI["main.cpp\nArgument parsing\nServer setup + UI factory"]
     end
 
     subgraph Network["Network layer"]
         Server["Server mode\nListen on TCP 2048\nAccept human players"]
-        Client["Client mode\nResolve host\nConnect to server"]
-        Socket["Socket\nLength-prefixed frames\nBuffered send and receive"]
+        Session["ClientSession\nclient_session.cpp\nProtocol loop"]
+        ClientUI["ClientUi\nclient_ui.hpp\nterminal_ui.cpp\nReplaceable presentation"]
+        Socket["Socket\nsocket.hpp\nLength-prefixed frames\nBuffered send and receive"]
+        Client["Client process\nTerminal today, GUI later"]
     end
 
     subgraph Game["Game engine"]
@@ -16,17 +18,16 @@ flowchart LR
     end
 
     Deck["deck.hpp\n28 card definitions\nRegions and score metadata"]
-    Humans["Human players"]
-    Bots["Bot players"]
 
     CLI --> Server
-    CLI --> Client
-    Humans --> Client
+    CLI -->|"makeClientUi()"| ClientUI
+    CLI --> Session
+    Client --> ClientUI
+    ClientUI <-->|"show / ask / finished"| Session
     Client <-->|"M / Q / A / F frames"| Socket
     Server <-->|"M / Q / A / F frames"| Socket
     Server --> Exchange
     Socket --> Exchange
     Exchange --> Engine
     Engine --> Deck
-    Engine --> Bots
 ```
