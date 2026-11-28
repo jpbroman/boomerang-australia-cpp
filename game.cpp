@@ -72,8 +72,16 @@ void showCards(std::ostream& out, const Cards& cards, std::size_t start = 0) {
     }
 }
 
-bool contact(Player& player, std::string_view message, std::string* answer = nullptr) {
-    if (player.exchange && !player.exchange(message, answer)) {
+// A null answer marks a plain update rather than a question.
+Prompt makeUpdate(std::string_view text) {
+    Prompt update;
+    update.mode = PromptMode::Text;
+    update.title = std::string(text);
+    return update;
+}
+
+bool contact(Player& player, const Prompt& prompt, std::string* answer = nullptr) {
+    if (player.exchange && !player.exchange(prompt, answer)) {
         player.exchange = {};
         player.replaced = true;
     }
@@ -86,24 +94,38 @@ void publish(std::vector<Player>& players, std::ostream& log, std::string_view m
             const auto notice = playerName(i) + " disconnected. A bot takes over.\n";
             log << notice;
             for (auto& player : players) {
-                contact(player, notice);
+                contact(player, makeUpdate(notice));
             }
         }
     }
+    const Prompt update = makeUpdate(message);
     for (auto& player : players) {
-        contact(player, message);
+        contact(player, update);
     }
 }
 
 void draftCard(Player& player, bool isThrow, std::mt19937& random) {
-    std::ostringstream prompt;
-    prompt << (isThrow ? "\nChoose your hidden Throw card." : "\nChoose a card to draft.") << '\n';
-    showCards(prompt, player.hand);
-    prompt << "Type a card letter or symbol: ";
+    Prompt prompt;
+    prompt.mode = PromptMode::Cards;
+    prompt.allowText = true;
+    prompt.title = isThrow ? "Choose your hidden Throw card." : "Choose a card to draft.";
+    for (const int card : player.hand) {
+        const auto& chosen = deck[card];
+        Choice choice;
+        choice.id = std::string(1, chosen.site);
+        choice.label = chosen.name;
+        choice.attributes = {
+            {"Number", std::to_string(chosen.number)},
+            {"Region", std::string(regions[chosen.region])},
+            {"Collection", std::string(collections[chosen.collection])},
+            {"Animal", std::string(animals[chosen.animal])},
+            {"Activity", std::string(activities[chosen.activity])},
+        };
+        prompt.choices.push_back(std::move(choice));
+    }
     std::string answer;
     auto chosen = player.hand.end();
-    std::string question = prompt.str();
-    while (contact(player, question, &answer)) {
+    while (contact(player, prompt, &answer)) {
         answer = trim(answer);
         if (answer.size() == 1) {
             const int site = std::toupper(static_cast<unsigned char>(answer.front()));
@@ -113,7 +135,6 @@ void draftCard(Player& player, bool isThrow, std::mt19937& random) {
                 break;
             }
         }
-        question = "That card is not in your hand. " + prompt.str();
     }
     if (chosen == player.hand.end()) {
         std::uniform_int_distribution<std::size_t> pick(0, player.hand.size() - 1);
@@ -130,23 +151,25 @@ int scoreActivity(Player& player, const std::vector<std::pair<int, int>>& option
     const auto best = std::max_element(options.begin(), options.end(),
         [](auto a, auto b) { return a.second < b.second; });
     int choice = best->second > 0 ? static_cast<int>(best - options.begin()) + 1 : 0;
-    std::ostringstream prompt;
-    prompt << "\nChoose one activity to score. Each activity can be scored once per game.\n"
-           << "  0) Skip\n";
+    Prompt prompt;
+    prompt.mode = PromptMode::Buttons;
+    prompt.allowText = true;
+    prompt.title = "Choose one activity to score. Each activity can be scored once per game.";
+    prompt.choices.push_back({"0", "Skip", {}});
     for (std::size_t i = 0; i < options.size(); ++i) {
         const auto [activity, points] = options[i];
-        prompt << "  " << i + 1 << ") " << activities[activity] << ", " << points << " points\n";
+        prompt.choices.push_back({std::to_string(i + 1),
+                                  std::string(activities[activity]) + ", " +
+                                      std::to_string(points) + " points",
+                                  {}});
     }
-    prompt << "Type a number: ";
-    std::string question = prompt.str();
     std::string answer;
-    while (contact(player, question, &answer)) {
+    while (contact(player, prompt, &answer)) {
         const int parsed = number(answer);
         if (parsed >= 0 && parsed <= static_cast<int>(options.size())) {
             choice = parsed;
             break;
         }
-        question = "That number is not one of the choices. " + prompt.str();
     }
     if (choice == 0) {
         return 0;

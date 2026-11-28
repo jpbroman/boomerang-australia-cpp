@@ -1,5 +1,7 @@
 #pragma once
 
+#include "protocol.hpp"
+
 #include <functional>
 #include <iosfwd>
 #include <random>
@@ -10,7 +12,8 @@
 namespace boomerang {
 
 // A null answer sends an update. Returning false hands control to a bot.
-using Exchange = std::function<bool(std::string_view, std::string*)>;
+// Prompts are structured; the transport decides how to present them.
+using Exchange = std::function<bool(const Prompt&, std::string*)>;
 
 void play(int bots, const std::vector<Exchange>& humans, std::ostream& log,
           std::mt19937& random);

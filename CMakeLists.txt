@@ -10,7 +10,7 @@ if(COVERAGE)
     add_link_options(--coverage)
 endif()
 
-add_library(boomerang_game game.cpp)
+add_library(boomerang_game game.cpp protocol.cpp)
 target_include_directories(boomerang_game PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
 find_package(PkgConfig REQUIRED)

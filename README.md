@@ -17,9 +17,15 @@ between two and four. Start one client per human player in a separate terminal.
 ./out/BoomerangAustralia 127.0.0.1
 ```
 
-The server listens on TCP port 2048 when human players are present. Use the C++
-client with the C++ server. Its length-prefixed text protocol differs from the
-Java application's object-stream protocol.
+The server listens on TCP port 2048 when human players are present. The client
+sends a v1 `H` hello frame and uses the structured UI protocol described in
+`../code-gui/protocol/PROTOCOL.md`, so it also works with the Rust and Python
+servers. To connect to an older server that only understands the original text
+protocol, add `--legacy`:
+
+```sh
+./out/BoomerangAustralia --legacy 127.0.0.1
+```
 
 Select cards by their displayed letter or symbol, and activities by number.
 Enter `0` to skip an activity. The server retries invalid choices and replaces

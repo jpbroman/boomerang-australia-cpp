@@ -1,6 +1,6 @@
 #pragma once
 
-#include "game.hpp"
+#include "protocol.hpp"
 
 #include <netdb.h>
 #include <sys/socket.h>
@@ -15,10 +15,8 @@
 #include <string_view>
 #include <utility>
 
-constexpr int port = 2048;
-constexpr int maxFrame = 65536;
-
-// Length-prefixed text frames: "<type><length>\n<payload>".
+// Length-prefixed text frames: "<type><utf8-byte-length>\n<payload>".
+// Frame constants and parsing live in protocol.hpp.
 class Socket {
 public:
     explicit Socket(int fd) : fd_(fd) {}
@@ -51,12 +49,11 @@ public:
             }
             header += byte;
         }
-        if (byte != '\n' || header.size() < 2) {
+        if (byte != '\n') {
             return false;
         }
-        type = header.front();
-        const int size = boomerang::number(std::string_view(header).substr(1));
-        if (size < 0 || size > maxFrame) {
+        std::size_t size = 0;
+        if (!boomerang::decodeFrameHeader(header, type, size)) {
             return false;
         }
         payload.resize(size);

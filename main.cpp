@@ -2,6 +2,7 @@
 #include "client_ui.hpp"
 #include "game.hpp"
 #include "gui_app.hpp"
+#include "protocol.hpp"
 #include "socket.hpp"
 #include "terminal_ui.hpp"
 
@@ -9,6 +10,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <cctype>
 #include <cerrno>
 #include <csignal>
 #include <cstdlib>
@@ -56,17 +58,139 @@ std::string uiChoice() {
     return choice.empty() ? "terminal" : choice;
 }
 
-std::unique_ptr<ClientUi> makeClientUi(const std::string& choice) {
+std::unique_ptr<ClientUi> makeClientUi(const std::string& choice, bool structured) {
     if (choice == "terminal") {
-        return std::make_unique<TerminalUi>();
+        return std::make_unique<TerminalUi>(structured);
     }
     throw std::runtime_error(
         "Unknown UI '" + choice + "'. Use 'terminal' or 'gui'.");
 }
 
+// One accepted connection and its negotiated protocol mode.
+struct ClientBridge {
+    std::shared_ptr<Socket> socket;
+    bool structured{};
+    int promptNumber{};
+
+    std::string nextId() { return "p" + std::to_string(++promptNumber); }
+};
+
+bool sendMessage(const ClientBridge& bridge, const std::string& text) {
+    if (bridge.structured) {
+        return bridge.socket->sendFrame('M', boomerang::encodeMessage({text}));
+    }
+    return bridge.socket->sendFrame('M', text);
+}
+
+void sendError(const ClientBridge& bridge, const std::string& text) {
+    bridge.socket->sendFrame('M', boomerang::encodeMessage({text}));
+}
+
+std::string answerError(const boomerang::Prompt& prompt) {
+    switch (prompt.mode) {
+    case boomerang::PromptMode::Cards: return "That card is not in your hand.";
+    case boomerang::PromptMode::Buttons: return "That number is not one of the choices.";
+    case boomerang::PromptMode::Text: return "Please enter an answer.";
+    }
+    return "Please enter an answer.";
+}
+
+// Mirrors the engine's validation so legacy clients see the original
+// "That card ... " / "That number ... " prefix on a repeated Q frame.
+bool isValidLegacyAnswer(const boomerang::Prompt& prompt, const std::string& received,
+                         std::string& error) {
+    const std::string answer = trim(received);
+    if (prompt.mode == boomerang::PromptMode::Cards) {
+        if (answer.size() == 1) {
+            const int site = std::toupper(static_cast<unsigned char>(answer.front()));
+            for (const auto& choice : prompt.choices) {
+                if (!choice.id.empty() && choice.id.front() == site) {
+                    return true;
+                }
+            }
+        }
+        error = "That card is not in your hand. ";
+        return false;
+    }
+    if (prompt.mode == boomerang::PromptMode::Buttons) {
+        const int value = number(answer);
+        if (value >= 0 && value < static_cast<int>(prompt.choices.size())) {
+            return true;
+        }
+        error = "That number is not one of the choices. ";
+        return false;
+    }
+    if (!answer.empty()) {
+        return true;
+    }
+    error = "Please enter an answer. ";
+    return false;
+}
+
+bool exchangeWithClient(const std::shared_ptr<ClientBridge>& bridge,
+                        const boomerang::Prompt& prompt, std::string* answer) {
+    Socket& socket = *bridge->socket;
+    // A null answer is a plain update (M), never a question.
+    if (!answer) {
+        return sendMessage(*bridge, prompt.title);
+    }
+    if (!bridge->structured) {
+        std::string errorPrefix;
+        for (;;) {
+            if (!socket.sendFrame('Q', errorPrefix + boomerang::renderPrompt(prompt))) {
+                return false;
+            }
+            char type = 0;
+            std::string received;
+            if (!socket.receiveFrame(type, received) || type != 'A') {
+                return false;
+            }
+            if (isValidLegacyAnswer(prompt, received, errorPrefix)) {
+                *answer = received;
+                return true;
+            }
+        }
+    }
+
+    boomerang::Prompt asked = prompt;
+    asked.id = bridge->nextId();
+    const std::string frame = boomerang::encodePrompt(asked);
+    for (;;) {
+        if (!socket.sendFrame('P', frame)) {
+            return false;
+        }
+        char type = 0;
+        std::string payload;
+        if (!socket.receiveFrame(type, payload)) {
+            return false;
+        }
+        if (type != 'A') {
+            sendError(*bridge, "Expected an answer frame.");
+            continue;
+        }
+        boomerang::Answer received;
+        if (!boomerang::decodeAnswer(payload, received)) {
+            sendError(*bridge, "Invalid answer frame.");
+            continue;
+        }
+        if (received.id != asked.id) {
+            sendError(*bridge, "Answer does not match the prompt id.");
+            continue;
+        }
+        if (!boomerang::isValidAnswer(asked, received.value)) {
+            sendError(*bridge, answerError(asked));
+            continue;
+        }
+        if (answer) {
+            *answer = received.value;
+        }
+        return true;
+    }
+}
+
 void runServer(int humans, int bots) {
     std::vector<boomerang::Exchange> players;
-    std::vector<std::shared_ptr<Socket>> clients;
+    std::vector<std::shared_ptr<ClientBridge>> bridges;
     if (humans > 0) {
         auto server = listenForPlayers(humans);
         std::cout << "Waiting for " << humans << " players on port " << port << "...\n"
@@ -79,25 +203,28 @@ void runServer(int humans, int bots) {
             if (fd < 0) {
                 socketError("accept");
             }
-            Socket peer(fd);
-            auto client = std::make_shared<Socket>(std::move(peer));
-            if (client->sendFrame('M', "Connected as Player " + std::to_string(i) + ".\n")) {
+            auto bridge = std::make_shared<ClientBridge>();
+            bridge->socket = std::make_shared<Socket>(fd);
+            boomerang::Hello hello;
+            bridge->structured = boomerang::detectHello(bridge->socket->fd(), hello);
+
+            if (sendMessage(*bridge, "Connected as Player " + std::to_string(i) + ".\n")) {
                 std::cout << "Player " << i << " connected.\n" << std::flush;
             }
-            clients.push_back(client);
-            players.emplace_back([client](std::string_view message, std::string* answer) {
-                if (!client->sendFrame(answer ? 'Q' : 'M', message)) {
-                    return false;
-                }
-                char type;
-                return !answer || (client->receiveFrame(type, *answer) && type == 'A');
+            bridges.push_back(bridge);
+            players.emplace_back([bridge](const boomerang::Prompt& prompt, std::string* answer) {
+                return exchangeWithClient(bridge, prompt, answer);
             });
         }
     }
     std::mt19937 random(std::random_device{}());
     boomerang::play(bots, players, std::cout, random);
-    for (const auto& client : clients) {
-        client->sendFrame('F', "");
+    for (const auto& bridge : bridges) {
+        if (bridge->structured) {
+            bridge->socket->sendFrame('F', boomerang::encodeFinish({"Game finished."}));
+        } else {
+            bridge->socket->sendFrame('F', "");
+        }
     }
 }
 
@@ -106,14 +233,20 @@ void runServer(int humans, int bots) {
 int main(int argc, char* argv[]) {
     std::signal(SIGPIPE, SIG_IGN);
     try {
-        if (argc == 2 && !trim(argv[1]).empty()) {
-            const std::string host = trim(argv[1]);
+        int clientArg = 1;
+        bool legacy = false;
+        if (clientArg < argc && trim(argv[clientArg]) == "--legacy") {
+            legacy = true;
+            ++clientArg;
+        }
+        if (argc == clientArg + 1 && !trim(argv[clientArg]).empty()) {
+            const std::string host = trim(argv[clientArg]);
             const std::string choice = uiChoice();
             auto server = connectTo(host);
             if (choice == "gui") {
                 return runGuiClient(std::move(server));
             }
-            auto ui = makeClientUi(choice);
+            auto ui = makeClientUi(choice, !legacy);
             return runClientSession(server, *ui);
         }
         if (argc == 3) {
@@ -127,7 +260,7 @@ int main(int argc, char* argv[]) {
             return 0;
         }
         std::cerr << "Usage: BoomerangAustralia <network players> <bots>\n"
-                  << "       BoomerangAustralia <server host>\n";
+                  << "       BoomerangAustralia [--legacy] <server host>\n";
         return 1;
     } catch (const std::exception& error) {
         std::cerr << "Boomerang Australia: " << error.what() << '\n';
