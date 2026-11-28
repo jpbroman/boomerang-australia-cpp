@@ -53,5 +53,5 @@ genhtml coverage.info --output-directory coverage
 
 `architecture.mmd` shows the module structure, `flowchart.mmd` the control flow,
 and `dynamics.mmd` the runtime message flow between CLI, sockets, exchange,
-engine, RNG, and log.
+engine, RNG, and log. Rendered PNG versions are in `diagrams/`.
 ```
