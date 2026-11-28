@@ -53,11 +53,13 @@ BOOMERANG_UI=gui ./out/BoomerangAustralia 127.0.0.1
 
 The GTK4 window shows the message log, draws the current cards as labelled
 rectangles with Cairo, and creates one button per user action from each prompt.
-An entry field accepts typed answers as a fallback. `runClientSession()` runs on
-a worker thread; UI updates are marshalled to the GTK thread with `g_idle_add`,
-and `ask()` waits on a promise until a button or the entry is used. Closing the
-window cancels the session, so the server replaces that player with a bot.
-`game.cpp` and the wire protocol are unchanged.
+The cards wrap to as many columns as the current window width allows, and a
+card can be clicked directly instead of using its button. An entry field accepts
+typed answers as a fallback. `runClientSession()` runs on a worker thread; UI
+updates are marshalled to the GTK thread with `g_idle_add`, and `ask()` waits on
+a promise until a card, button, or the entry is used. Closing the window cancels
+the session, so the server replaces that player with a bot. `game.cpp` and the
+wire protocol are unchanged.
 
 ## Building and testing (CMake)
 

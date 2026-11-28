@@ -2,6 +2,7 @@
 
 #include "game.hpp"
 #include "deck.hpp"
+#include "gui_cards.hpp"
 #include "gui_prompt.hpp"
 
 #include <random>
@@ -73,4 +74,30 @@ TEST(GuiPrompt, ParsesNumbers) {
 
 TEST(GuiPrompt, UnknownPrompt) {
     EXPECT_EQ(parsePrompt("Please wait.").kind, PromptKind::Unknown);
+}
+
+TEST(GuiCards, ColumnsFollowWidth) {
+    EXPECT_EQ(card_layout::columnsForWidth(0), 1);
+    EXPECT_EQ(card_layout::columnsForWidth(200), 1);
+    EXPECT_EQ(card_layout::columnsForWidth(400), 2);
+    EXPECT_EQ(card_layout::columnsForWidth(720), 4);
+    EXPECT_EQ(card_layout::columnsForWidth(1200), 6);
+}
+
+TEST(GuiCards, RowsAndHeightFollowColumns) {
+    EXPECT_EQ(card_layout::rowsForCount(9, 400), 5);
+    EXPECT_EQ(card_layout::rowsForCount(9, 1200), 2);
+    EXPECT_EQ(card_layout::heightForCount(9, 400), 1006);
+}
+
+TEST(GuiCards, HitTestFindsCard) {
+    const std::vector<card_layout::Hit> hits{
+        {'A', 8.0, 8.0, 168.0, 190.0},
+        {'B', 184.0, 8.0, 168.0, 190.0},
+    };
+    ASSERT_NE(card_layout::hitTest(hits, 20.0, 20.0), nullptr);
+    EXPECT_EQ(card_layout::hitTest(hits, 20.0, 20.0)->site, 'A');
+    EXPECT_EQ(card_layout::hitTest(hits, 200.0, 20.0)->site, 'B');
+    EXPECT_EQ(card_layout::hitTest(hits, 360.0, 20.0), nullptr);
+    EXPECT_EQ(card_layout::hitTest(hits, 20.0, 210.0), nullptr);
 }

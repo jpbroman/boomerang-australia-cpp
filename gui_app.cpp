@@ -2,6 +2,7 @@
 
 #include "client_session.hpp"
 #include "client_ui.hpp"
+#include "gui_cards.hpp"
 #include "gui_prompt.hpp"
 
 #include <gtk/gtk.h>
@@ -24,14 +25,15 @@ namespace {
 
 using PostJob = std::function<void()>;
 
-constexpr int viewWidth = 720;
-constexpr double cardWidth = 168.0;
-constexpr double cardHeight = 190.0;
-constexpr double cardGap = 8.0;
+constexpr int minCardAreaWidth = 200;
 
 class GuiUi;
 
+void drawCards(GtkDrawingArea*, cairo_t*, int, int, gpointer);
 void onActionClicked(GtkButton*, gpointer data);
+void onCardPressed(GtkGestureClick*, int, double, double, gpointer);
+void onCardMotion(GtkEventControllerMotion*, double, double, gpointer);
+void onCardLeave(GtkEventControllerMotion*, gpointer);
 void onEntryActivate(GtkEntry*, gpointer data);
 void onSendClicked(GtkButton*, gpointer data);
 void onQuitClicked(GtkButton*, gpointer data);
@@ -55,68 +57,6 @@ std::string shorten(const std::string& text, std::size_t limit) {
     return text.substr(0, limit - 3) + "...";
 }
 
-void drawCards(GtkDrawingArea*, cairo_t* cr, int, int, gpointer data) {
-    const auto* cardsList = static_cast<const std::vector<CardOption>*>(data);
-
-    cairo_set_source_rgb(cr, 0.94, 0.95, 0.97);
-    cairo_paint(cr);
-    cairo_select_font_face(cr, "Sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-
-    const auto& cards = *cardsList;
-    if (cards.empty()) {
-        cairo_set_source_rgb(cr, 0.35, 0.38, 0.42);
-        cairo_set_font_size(cr, 14);
-        cairo_move_to(cr, 14, 28);
-        cairo_show_text(cr, "Your cards are shown here when you need to choose one.");
-        return;
-    }
-
-    double x = 8.0;
-    double y = 8.0;
-    for (const auto& card : cards) {
-        if (x + cardWidth > viewWidth - 8.0) {
-            x = 8.0;
-            y += cardHeight + cardGap;
-        }
-
-        cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
-        cairo_rectangle(cr, x, y, cardWidth, cardHeight);
-        cairo_fill(cr);
-        cairo_set_source_rgb(cr, 0.12, 0.25, 0.45);
-        cairo_set_line_width(cr, 2.0);
-        cairo_rectangle(cr, x, y, cardWidth, cardHeight);
-        cairo_stroke(cr);
-
-        cairo_set_source_rgb(cr, 0.08, 0.10, 0.14);
-        cairo_set_font_size(cr, 30);
-        cairo_move_to(cr, x + 12.0, y + 38.0);
-        const std::string site(1, card.site);
-        cairo_show_text(cr, site.c_str());
-
-        cairo_set_font_size(cr, 12);
-        cairo_move_to(cr, x + 12.0, y + 62.0);
-        const std::string name = shorten(card.name, 24);
-        cairo_show_text(cr, name.c_str());
-
-        std::size_t start = 0;
-        double lineY = y + 86.0;
-        while (start < card.detail.size() && lineY < y + cardHeight - 8.0) {
-            const auto end = card.detail.find(" | ", start);
-            const std::string line = shorten(
-                card.detail.substr(start, end == std::string::npos ? end : end - start), 25);
-            cairo_set_source_rgb(cr, 0.30, 0.33, 0.38);
-            cairo_move_to(cr, x + 12.0, lineY);
-            cairo_show_text(cr, line.c_str());
-            if (end == std::string::npos) {
-                break;
-            }
-            start = end + 3;
-            lineY += 18.0;
-        }
-        x += cardWidth + cardGap;
-    }
-}
-
 struct ButtonContext {
     GuiUi* ui;
     std::string value;
@@ -131,6 +71,7 @@ public:
     void finished() override;
 
     const std::vector<CardOption>& cards() const { return cards_; }
+    std::vector<card_layout::Hit>& cardHits() { return cardHits_; }
 
     void buildUi(GtkApplication* app);
     void startSession();
@@ -147,6 +88,9 @@ public:
     void clearActions();
     void addAction(const std::string& label, const std::string& value);
     void setAnswer(const std::string& value);
+    void selectCardAt(double x, double y);
+    void updateCardCursor(double x, double y);
+    void syncCardAreaHeight(int width);
     void cancel();
     void shutdownSocket();
 
@@ -160,7 +104,10 @@ public:
     GtkWidget* logView_{nullptr};
     GtkTextBuffer* logBuffer_{nullptr};
     std::vector<CardOption> cards_;
+    std::vector<card_layout::Hit> cardHits_;
     std::vector<std::unique_ptr<ButtonContext>> buttonContexts_;
+    int cardAreaHeight_{-1};
+    bool cardsSelectable_{false};
     std::mutex mutex_;
     std::shared_ptr<std::promise<std::string>> pending_;
     std::atomic<bool> cancelled_{false};
@@ -168,6 +115,77 @@ public:
     std::thread worker_;
     int result_{1};
 };
+
+void drawCards(GtkDrawingArea*, cairo_t* cr, int width, int, gpointer data) {
+    auto* self = static_cast<GuiUi*>(data);
+    self->cardHits().clear();
+
+    cairo_set_source_rgb(cr, 0.94, 0.95, 0.97);
+    cairo_paint(cr);
+    cairo_select_font_face(cr, "Sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+
+    const auto& cards = self->cards();
+    if (cards.empty()) {
+        cairo_set_source_rgb(cr, 0.35, 0.38, 0.42);
+        cairo_set_font_size(cr, 14);
+        cairo_move_to(cr, 14, 28);
+        cairo_show_text(cr, "Your cards are shown here when you need to choose one.");
+        self->syncCardAreaHeight(width);
+        return;
+    }
+
+    const int columns = card_layout::columnsForWidth(width);
+    double x = card_layout::margin;
+    double y = card_layout::margin;
+    for (std::size_t i = 0; i < cards.size(); ++i) {
+        if (i > 0 && i % static_cast<std::size_t>(columns) == 0) {
+            x = card_layout::margin;
+            y += card_layout::cardHeight + card_layout::cardGap;
+        }
+
+        const auto& card = cards[i];
+        cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+        cairo_rectangle(cr, x, y, card_layout::cardWidth, card_layout::cardHeight);
+        cairo_fill(cr);
+        cairo_set_source_rgb(cr, 0.12, 0.25, 0.45);
+        cairo_set_line_width(cr, 2.0);
+        cairo_rectangle(cr, x, y, card_layout::cardWidth, card_layout::cardHeight);
+        cairo_stroke(cr);
+
+        cairo_set_source_rgb(cr, 0.08, 0.10, 0.14);
+        cairo_set_font_size(cr, 30);
+        cairo_move_to(cr, x + 12.0, y + 38.0);
+        const std::string site(1, card.site);
+        cairo_show_text(cr, site.c_str());
+
+        cairo_set_font_size(cr, 12);
+        cairo_move_to(cr, x + 12.0, y + 62.0);
+        const std::string name = shorten(card.name, 24);
+        cairo_show_text(cr, name.c_str());
+
+        std::size_t start = 0;
+        double lineY = y + 86.0;
+        while (start < card.detail.size() && lineY < y + card_layout::cardHeight - 8.0) {
+            const auto end = card.detail.find(" | ", start);
+            const std::string line = shorten(
+                card.detail.substr(start, end == std::string::npos ? end : end - start), 25);
+            cairo_set_source_rgb(cr, 0.30, 0.33, 0.38);
+            cairo_move_to(cr, x + 12.0, lineY);
+            cairo_show_text(cr, line.c_str());
+            if (end == std::string::npos) {
+                break;
+            }
+            start = end + 3;
+            lineY += 18.0;
+        }
+
+        self->cardHits().push_back(
+            {card.site, x, y, card_layout::cardWidth, card_layout::cardHeight});
+        x += card_layout::cardWidth + card_layout::cardGap;
+    }
+
+    self->syncCardAreaHeight(width);
+}
 
 void GuiUi::buildUi(GtkApplication* app) {
     app_ = app;
@@ -197,9 +215,25 @@ void GuiUi::buildUi(GtkApplication* app) {
     gtk_box_append(GTK_BOX(mainBox), logScroll);
 
     cardArea_ = gtk_drawing_area_new();
-    gtk_widget_set_size_request(cardArea_, viewWidth, 220);
-    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(cardArea_), drawCards, &cards_, nullptr);
+    gtk_widget_set_hexpand(cardArea_, TRUE);
+    gtk_widget_set_halign(cardArea_, GTK_ALIGN_FILL);
+    gtk_widget_set_size_request(cardArea_, minCardAreaWidth, 220);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(cardArea_), drawCards, this, nullptr);
+
+    auto* click = gtk_gesture_click_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click), GDK_BUTTON_PRIMARY);
+    g_signal_connect(click, "pressed", G_CALLBACK(onCardPressed), this);
+    gtk_widget_add_controller(cardArea_, GTK_EVENT_CONTROLLER(click));
+
+    auto* motion = gtk_event_controller_motion_new();
+    g_signal_connect(motion, "motion", G_CALLBACK(onCardMotion), this);
+    g_signal_connect(motion, "leave", G_CALLBACK(onCardLeave), this);
+    gtk_widget_add_controller(cardArea_, GTK_EVENT_CONTROLLER(motion));
+
     auto* cardScroll = gtk_scrolled_window_new();
+    gtk_widget_set_hexpand(cardScroll, TRUE);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(cardScroll), GTK_POLICY_NEVER,
+                                   GTK_POLICY_AUTOMATIC);
     gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(cardScroll), 220);
     gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(cardScroll), 420);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(cardScroll), cardArea_);
@@ -257,13 +291,16 @@ void GuiUi::renderPrompt(const std::string& prompt) {
     const ParsedPrompt parsed = parsePrompt(prompt);
     std::string status;
 
+    cardsSelectable_ = false;
     if (parsed.kind == PromptKind::Cards) {
         cards_ = parsed.cards;
+        cardsSelectable_ = true;
         for (const auto& card : parsed.cards) {
             addAction("[" + std::string(1, card.site) + "] " + card.name,
                       std::string(1, card.site));
         }
-        status = "Choose a card (" + std::to_string(parsed.cards.size()) + " choices)";
+        status = "Choose a card (" + std::to_string(parsed.cards.size()) +
+                 " choices) — click a card or a button";
     } else if (parsed.kind == PromptKind::Numbers) {
         cards_.clear();
         for (const auto& button : parsed.buttons) {
@@ -275,10 +312,7 @@ void GuiUi::renderPrompt(const std::string& prompt) {
         status = "Type an answer in the box below";
     }
 
-    const int perRow = std::max(1, viewWidth / static_cast<int>(cardWidth + cardGap));
-    const int rows = std::max<int>(1, (static_cast<int>(cards_.size()) + perRow - 1) / perRow);
-    gtk_widget_set_size_request(cardArea_, viewWidth,
-                                16 + rows * static_cast<int>(cardHeight + cardGap));
+    cardHits_.clear();
     gtk_widget_queue_draw(cardArea_);
     gtk_label_set_text(GTK_LABEL(status_), status.c_str());
     gtk_widget_grab_focus(entry_);
@@ -292,8 +326,37 @@ void GuiUi::setAnswer(const std::string& value) {
     }
     if (promise) {
         promise->set_value(value);
+        cardsSelectable_ = false;
     }
     gtk_editable_set_text(GTK_EDITABLE(entry_), "");
+}
+
+void GuiUi::selectCardAt(double x, double y) {
+    if (!cardsSelectable_) {
+        return;
+    }
+    if (const card_layout::Hit* hit = card_layout::hitTest(cardHits_, x, y)) {
+        setAnswer(std::string(1, hit->site));
+    }
+}
+
+void GuiUi::updateCardCursor(double x, double y) {
+    const bool overCard = cardsSelectable_ && card_layout::hitTest(cardHits_, x, y);
+    gtk_widget_set_cursor_from_name(cardArea_, overCard ? "pointer" : nullptr);
+}
+
+void GuiUi::syncCardAreaHeight(int width) {
+    const int height = card_layout::heightForCount(cards_.size(), width);
+    if (height == cardAreaHeight_) {
+        return;
+    }
+    cardAreaHeight_ = height;
+    auto weak = weak_from_this();
+    post([weak, height] {
+        if (auto self = weak.lock(); self && self->cardArea_) {
+            gtk_widget_set_size_request(self->cardArea_, minCardAreaWidth, height);
+        }
+    });
 }
 
 void GuiUi::shutdownSocket() {
@@ -399,6 +462,18 @@ void GuiUi::requestQuit() {
 void onActionClicked(GtkButton*, gpointer data) {
     auto* context = static_cast<ButtonContext*>(data);
     context->ui->setAnswer(context->value);
+}
+
+void onCardPressed(GtkGestureClick*, int, double x, double y, gpointer data) {
+    static_cast<GuiUi*>(data)->selectCardAt(x, y);
+}
+
+void onCardMotion(GtkEventControllerMotion*, double x, double y, gpointer data) {
+    static_cast<GuiUi*>(data)->updateCardCursor(x, y);
+}
+
+void onCardLeave(GtkEventControllerMotion*, gpointer data) {
+    static_cast<GuiUi*>(data)->updateCardCursor(-1.0, -1.0);
 }
 
 void onEntryActivate(GtkEntry*, gpointer data) {
