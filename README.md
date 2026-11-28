@@ -48,4 +48,10 @@ ctest --test-dir build
 lcov --capture --directory build --output-file coverage.info
 lcov --remove coverage.info '/usr/*' '*/_deps/*' --output-file coverage.info
 genhtml coverage.info --output-directory coverage
+
+## Diagrams
+
+`architecture.mmd` shows the module structure, `flowchart.mmd` the control flow,
+and `dynamics.mmd` the runtime message flow between CLI, sockets, exchange,
+engine, RNG, and log.
 ```
