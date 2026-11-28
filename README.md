@@ -1,7 +1,9 @@
 # Boomerang Australia in C++
 
-Build on Linux or macOS with a C++20 compiler and POSIX sockets. There are no
-third-party dependencies.
+Build on Linux or macOS with a C++20 compiler and POSIX sockets. The game engine
+has no third-party dependencies. The graphical client uses GTK4, so building the
+client also needs the GTK4 development headers (for example
+`sudo apt install libgtk-4-dev`) and `pkg-config`.
 
 ```sh
 ./build.sh
@@ -35,17 +37,27 @@ and ranking. `main.cpp` handles the command line and server setup.
 The client is split so the UI can be replaced without touching the protocol or
 the game engine:
 
-- `socket.hpp` — length-prefixed frame transport.
+- `socket.hpp` — length-prefixed frame transport and hostname connection.
 - `client_session.cpp` — translates `M` / `Q` / `A` / `F` frames into UI calls.
 - `client_ui.hpp` — the `ClientUi` interface (`show`, `ask`, `finished`).
-- `terminal_ui.cpp` — the current console implementation.
+- `terminal_ui.cpp` — the console implementation (default).
+- `gui_app.cpp` — the GTK4 implementation.
+- `gui_prompt.cpp` — turns text prompts into card and button choices.
 
-`main.cpp` selects the implementation through `makeClientUi()`. The default is
-`BOOMERANG_UI=terminal`. A graphical client can implement `ClientUi` and add one
-branch to that factory; `game.cpp` and `socket.hpp` stay unchanged. For a GUI
-event loop, run `runClientSession()` on a worker thread and marshal UI calls to
-the GUI thread.
+`main.cpp` selects the implementation with `BOOMERANG_UI`. The default is
+`terminal`; use `gui` for the graphical client:
 
+```sh
+BOOMERANG_UI=gui ./out/BoomerangAustralia 127.0.0.1
+```
+
+The GTK4 window shows the message log, draws the current cards as labelled
+rectangles with Cairo, and creates one button per user action from each prompt.
+An entry field accepts typed answers as a fallback. `runClientSession()` runs on
+a worker thread; UI updates are marshalled to the GTK thread with `g_idle_add`,
+and `ask()` waits on a promise until a button or the entry is used. Closing the
+window cancels the session, so the server replaces that player with a bot.
+`game.cpp` and the wire protocol are unchanged.
 
 ## Building and testing (CMake)
 
@@ -54,6 +66,9 @@ cmake -S . -B build
 cmake --build build -j
 ctest --test-dir build
 ```
+
+The tests cover parsing/scoring, the four-bot game, and conversion of protocol
+prompts into GUI choices.
 
 ## Coverage
 
@@ -64,10 +79,10 @@ ctest --test-dir build
 lcov --capture --directory build --output-file coverage.info
 lcov --remove coverage.info '/usr/*' '*/_deps/*' --output-file coverage.info
 genhtml coverage.info --output-directory coverage
+```
 
 ## Diagrams
 
 `architecture.mmd` shows the module structure, `flowchart.mmd` the control flow,
 and `dynamics.mmd` the runtime message flow between CLI, sockets, exchange,
 engine, RNG, and log. Rendered PNG versions are in `diagrams/`.
-```

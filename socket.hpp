@@ -2,12 +2,15 @@
 
 #include "game.hpp"
 
+#include <netdb.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include <array>
 #include <cerrno>
 #include <cstddef>
+#include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -101,3 +104,24 @@ private:
     std::size_t next_{};
     std::size_t end_{};
 };
+
+inline Socket connectTo(const std::string& host) {
+    addrinfo hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo* raw = nullptr;
+    const auto service = std::to_string(port);
+    const int status = getaddrinfo(host.c_str(), service.c_str(), &hints, &raw);
+    if (status != 0) {
+        throw std::runtime_error(gai_strerror(status));
+    }
+    const std::unique_ptr<addrinfo, decltype(&freeaddrinfo)> addresses(raw, freeaddrinfo);
+    for (auto* address = addresses.get(); address; address = address->ai_next) {
+        Socket client(socket(address->ai_family, address->ai_socktype, address->ai_protocol));
+        if (client.fd() >= 0 &&
+            connect(client.fd(), address->ai_addr, address->ai_addrlen) == 0) {
+            return client;
+        }
+    }
+    throw std::runtime_error("Could not connect to " + host + " on port " + service + ".");
+}

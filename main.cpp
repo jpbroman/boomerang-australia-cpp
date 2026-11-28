@@ -1,11 +1,11 @@
 #include "client_session.hpp"
 #include "client_ui.hpp"
 #include "game.hpp"
+#include "gui_app.hpp"
 #include "socket.hpp"
 #include "terminal_ui.hpp"
 
 #include <arpa/inet.h>
-#include <netdb.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -50,34 +50,18 @@ Socket listenForPlayers(int humans) {
     return server;
 }
 
-Socket connectTo(const std::string& host) {
-    addrinfo hints{};
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    addrinfo* raw = nullptr;
-    const auto service = std::to_string(port);
-    const int status = getaddrinfo(host.c_str(), service.c_str(), &hints, &raw);
-    if (status != 0) {
-        throw std::runtime_error(gai_strerror(status));
-    }
-    const std::unique_ptr<addrinfo, decltype(&freeaddrinfo)> addresses(raw, freeaddrinfo);
-    for (auto* address = addresses.get(); address; address = address->ai_next) {
-        Socket client(socket(address->ai_family, address->ai_socktype, address->ai_protocol));
-        if (client.fd() >= 0 && connect(client.fd(), address->ai_addr, address->ai_addrlen) == 0) {
-            return client;
-        }
-    }
-    throw std::runtime_error("Could not connect to " + host + " on port " + service + ".");
-}
-
-std::unique_ptr<ClientUi> makeClientUi() {
+std::string uiChoice() {
     const char* setting = std::getenv("BOOMERANG_UI");
     const std::string choice = setting ? setting : "terminal";
-    if (choice.empty() || choice == "terminal") {
+    return choice.empty() ? "terminal" : choice;
+}
+
+std::unique_ptr<ClientUi> makeClientUi(const std::string& choice) {
+    if (choice == "terminal") {
         return std::make_unique<TerminalUi>();
     }
     throw std::runtime_error(
-        "Unknown UI '" + choice + "'. Only 'terminal' is available.");
+        "Unknown UI '" + choice + "'. Use 'terminal' or 'gui'.");
 }
 
 void runServer(int humans, int bots) {
@@ -123,8 +107,13 @@ int main(int argc, char* argv[]) {
     std::signal(SIGPIPE, SIG_IGN);
     try {
         if (argc == 2 && !trim(argv[1]).empty()) {
-            auto ui = makeClientUi();
-            auto server = connectTo(trim(argv[1]));
+            const std::string host = trim(argv[1]);
+            const std::string choice = uiChoice();
+            auto server = connectTo(host);
+            if (choice == "gui") {
+                return runGuiClient(std::move(server));
+            }
+            auto ui = makeClientUi(choice);
             return runClientSession(server, *ui);
         }
         if (argc == 3) {

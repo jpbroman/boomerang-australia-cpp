@@ -13,12 +13,17 @@ endif()
 add_library(boomerang_game game.cpp)
 target_include_directories(boomerang_game PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(GTK4 REQUIRED IMPORTED_TARGET gtk4)
+
 add_executable(BoomerangAustralia
     main.cpp
     client_session.cpp
     terminal_ui.cpp
+    gui_app.cpp
+    gui_prompt.cpp
 )
-target_link_libraries(BoomerangAustralia PRIVATE boomerang_game)
+target_link_libraries(BoomerangAustralia PRIVATE boomerang_game PkgConfig::GTK4)
 
 include(FetchContent)
 FetchContent_Declare(googletest
@@ -28,7 +33,7 @@ set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(googletest)
 
 enable_testing()
-add_executable(boomerang_tests tests/test_basic.cpp)
+add_executable(boomerang_tests tests/test_basic.cpp gui_prompt.cpp)
 target_link_libraries(boomerang_tests PRIVATE boomerang_game GTest::gtest_main)
 include(GoogleTest)
 gtest_discover_tests(boomerang_tests)

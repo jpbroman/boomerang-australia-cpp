@@ -6,10 +6,15 @@ flowchart LR
 
     subgraph Network["Network layer"]
         Server["Server mode\nListen on TCP 2048\nAccept human players"]
-        Session["ClientSession\nclient_session.cpp\nProtocol loop"]
-        ClientUI["ClientUi\nclient_ui.hpp\nterminal_ui.cpp\nReplaceable presentation"]
+        Session["ClientSession\nclient_session.cpp\nProtocol loop on worker thread"]
         Socket["Socket\nsocket.hpp\nLength-prefixed frames\nBuffered send and receive"]
-        Client["Client process\nTerminal today, GUI later"]
+    end
+
+    subgraph UI["Client presentation"]
+        Interface["ClientUi\nclient_ui.hpp\nshow / ask / finished"]
+        Terminal["TerminalUi\nterminal_ui.cpp\nConsole input and output"]
+        Gui["GuiUi\ngui_app.cpp\nGTK4 window + worker thread"]
+        Parser["gui_prompt.cpp\nPrompt to card/button choices"]
     end
 
     subgraph Game["Game engine"]
@@ -20,11 +25,14 @@ flowchart LR
     Deck["deck.hpp\n28 card definitions\nRegions and score metadata"]
 
     CLI --> Server
-    CLI -->|"makeClientUi()"| ClientUI
+    CLI -->|"BOOMERANG_UI"| Interface
     CLI --> Session
-    Client --> ClientUI
-    ClientUI <-->|"show / ask / finished"| Session
-    Client <-->|"M / Q / A / F frames"| Socket
+    Interface --> Terminal
+    Interface --> Gui
+    Gui --> Parser
+    Session <-->|"show / ask / finished"| Interface
+    Gui <-->|"M / Q / A / F frames"| Socket
+    Terminal <-->|"M / Q / A / F frames"| Socket
     Server <-->|"M / Q / A / F frames"| Socket
     Server --> Exchange
     Socket --> Exchange
